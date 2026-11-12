@@ -39,7 +39,6 @@ import com.google.gwt.user.client.DOM;
 import com.google.gwt.user.client.Element;
 import com.google.gwt.user.client.Event;
 import com.google.gwt.user.client.EventListener;
-import com.google.gwt.core.client.Scheduler;
 import com.google.gwt.user.client.Timer;
 import com.google.gwt.user.client.ui.Anchor;
 import com.google.gwt.user.client.ui.CellPanel;
@@ -56,6 +55,7 @@ import com.google.gwt.view.client.Range;
 import com.google.gwt.view.client.SelectionChangeEvent;
 import com.google.web.bindery.requestfactory.shared.Receiver;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -112,20 +112,12 @@ public class ItemSelector extends Composite implements ClickHandler {
   private final Anchor none;
   private final Anchor selectFound;
 
+  private static final int MAX_FOUND_ITEMS = 5000;
+
   private boolean selectFoundActive = false;
   private boolean hasVisibleItems = false;
   private SelectorRequestFactory requestFactory;
   private Timer requestTimer;
-
-  private final Receiver<ItemPageProxy> tagItemsReceiver = new Receiver<ItemPageProxy>() {
-    @Override public void onSuccess(ItemPageProxy response) {
-      List<ItemProxy> items = response.getItems();
-      int addCount = (items.size() == response.getLength() + 1) ? response.getLength() : items.size();
-      for (int i = 0; i < addCount; i++) {
-        selectionModel.setSelected(items.get(i), true);
-      }
-    }
-  };
 
   private int height;
 
@@ -221,7 +213,16 @@ public class ItemSelector extends Composite implements ClickHandler {
     selectFound.addClickHandler(new ClickHandler() {
       @Override public void onClick(ClickEvent event) {
         List<ItemProxy> visibleItems = display.getVisibleItems();
-        if (ItemSelectionModel.Type.ALL.equals(selectionModel.getType())) {
+        String query = queryField.getText();
+        if (hasQuery(query) && !ItemSelectionModel.Type.ALL.equals(selectionModel.getType())) {
+          // select everything found by the query on all pages, not only the current one
+          if (isTagQuery(query)) {
+            selectAllFound(query);
+          } else {
+            selectionModel.setSearch(query);
+            selectionModel.setType(ItemSelectionModel.Type.SEARCH.name());
+          }
+        } else if (ItemSelectionModel.Type.ALL.equals(selectionModel.getType())) {
           for (ItemProxy item : visibleItems) {
             selectionModel.setSelected(item, false);
           }
@@ -279,17 +280,7 @@ public class ItemSelector extends Composite implements ClickHandler {
         for (int i = searchQueries.size() - 1; i >= 0; i--) {
           appendItem(selectedUl, searchQueries.get(i));
         }
-        boolean hasTagQuery = false;
-        for (int i = searchQueries.size() - 1; i >= 0; i--) {
-          if (searchQueries.get(i).contains(":")) {
-            hasTagQuery = true;
-            break;
-          }
-        }
         for (Map.Entry<ItemProxy, Boolean> entry : exceptions.entrySet()) {
-          if (entry.getValue() && hasTagQuery) {
-            continue;
-          }
           Element parent = (entry.getValue()) ? selectedUl : deselectedUl;
           appendItem(parent, entry.getKey());
         }
@@ -317,26 +308,8 @@ public class ItemSelector extends Composite implements ClickHandler {
   }
 
   public SelectionProxy fillSelection(SelectionProxy selection) {
-    List<String> queries = selectionModel.getSearchQueries();
-    boolean hasTagQuery = false;
-    for (int i = queries.size() - 1; i >= 0; i--) {
-      if (queries.get(i).contains(":")) {
-        hasTagQuery = true;
-        break;
-      }
-    }
-    if (hasTagQuery) {
-      Map<ItemProxy, Boolean> filtered = new java.util.HashMap<ItemProxy, Boolean>();
-      for (Map.Entry<ItemProxy, Boolean> entry : selectionModel.getExceptions().entrySet()) {
-        if (!entry.getValue()) {
-          filtered.put(entry.getKey(), entry.getValue());
-        }
-      }
-      selection.setExceptions(filtered);
-    } else {
-      selection.setExceptions(selectionModel.getExceptions());
-    }
-    selection.setSearchQueries(queries);
+    selection.setExceptions(selectionModel.getExceptions());
+    selection.setSearchQueries(selectionModel.getSearchQueries());
     selection.setType(selectionModel.getType().name());
     return selection;
   }
@@ -344,42 +317,83 @@ public class ItemSelector extends Composite implements ClickHandler {
   @Override public void onClick(ClickEvent event) {
     selectFoundActive = false;
     String id = ((Widget) event.getSource()).getElement().getId();
-    selectionModel.setType(id);
-    if (ItemSelectionModel.Type.SEARCH.name().equals(id)
-        && queryField.getText() != null && queryField.getText().contains(":")) {
-      for (ItemProxy item : display.getVisibleItems()) {
-        selectionModel.setSelected(item, true);
-      }
+    String query = queryField.getText();
+    if (ItemSelectionModel.Type.SEARCH.name().equals(id) && isTagQuery(query)) {
+      // the items found by a tag query are shown as selected items, not as the query itself
+      selectAllFound(query);
+      updateButtonsStyle();
+      return;
     }
+    if (ItemSelectionModel.Type.SEARCH.name().equals(id) && hasQuery(query)) {
+      selectionModel.setSearch(query);
+    }
+    selectionModel.setType(id);
     updateButtonsStyle();
   }
 
   public void setSelection(SelectionProxy selection) {
     selectionModel.setType(selection.getType());
-    selectionModel.addSearchQueries(selection.getSearchQueries());
+    List<String> queries = new ArrayList<String>();
+    List<String> tagQueries = new ArrayList<String>();
+    for (String query : selection.getSearchQueries()) {
+      (query.contains(":") ? tagQueries : queries).add(query);
+    }
+    selectionModel.addSearchQueries(queries);
     Map<ItemProxy, Boolean> exceptions = selection.getExceptions();
     for (Map.Entry<ItemProxy, Boolean> entry : exceptions.entrySet()) {
       selectionModel.setSelected(entry.getKey(), entry.getValue());
     }
     if (ItemSelectionModel.Type.SEARCH.name().equals(selection.getType())) {
-      for (String query : selection.getSearchQueries()) {
-        if (query.contains(":")) {
-          final String tagQuery = query.toLowerCase();
-          Scheduler.get().scheduleDeferred(new Scheduler.ScheduledCommand() {
-            @Override public void execute() {
-              Range[] ranges = dataProvider.getRanges();
-              if (ranges != null && ranges.length > 0) {
-                requestFactory.itemRequest()
-                    .getItems(tagQuery, 0, ranges[0].getLength() + 1)
-                    .fire(tagItemsReceiver);
-              }
-            }
-          });
-          break;
-        }
+      // a selection saved with a tag query is shown as the items the query finds
+      for (String tagQuery : tagQueries) {
+        selectAllFound(tagQuery.toLowerCase());
       }
     }
     updateButtonsStyle();
+  }
+
+  /**
+   * Selects every item found by the query, on all pages, as separate items.
+   */
+  private void selectAllFound(final String query) {
+    keepSelectedItemsOnly();
+    requestFactory.itemRequest().getItems(query, 0, MAX_FOUND_ITEMS).fire(new Receiver<ItemPageProxy>() {
+      @Override public void onSuccess(ItemPageProxy response) {
+        List<ItemProxy> items = response.getItems();
+        int count = items.size() > MAX_FOUND_ITEMS ? MAX_FOUND_ITEMS : items.size();
+        for (int i = 0; i < count; i++) {
+          selectionModel.setSelected(items.get(i), true);
+        }
+        selectFoundActive = true;
+        updateButtonsStyle();
+      }
+    });
+  }
+
+  /**
+   * All, or Search without queries, selects nothing by itself, so a list of selected items needs the
+   * type NONE. The items selected so far stay.
+   */
+  private void keepSelectedItemsOnly() {
+    ItemSelectionModel.Type type = selectionModel.getType();
+    boolean emptySearch = ItemSelectionModel.Type.SEARCH.equals(type) && selectionModel.getSearchQueries().isEmpty();
+    if (ItemSelectionModel.Type.ALL.equals(type) || emptySearch) {
+      Map<ItemProxy, Boolean> exceptions = selectionModel.getExceptions();
+      selectionModel.setType(ItemSelectionModel.Type.NONE.name());
+      if (emptySearch) {
+        for (Map.Entry<ItemProxy, Boolean> entry : exceptions.entrySet()) {
+          selectionModel.setSelected(entry.getKey(), entry.getValue());
+        }
+      }
+    }
+  }
+
+  private static boolean isTagQuery(String query) {
+    return hasQuery(query) && query.contains(":");
+  }
+
+  private static boolean hasQuery(String query) {
+    return query != null && !query.trim().isEmpty();
   }
 
   private void appendItem(Element parent, final String search) {
