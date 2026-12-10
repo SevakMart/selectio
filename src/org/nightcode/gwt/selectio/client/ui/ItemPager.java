@@ -59,14 +59,19 @@ public class ItemPager extends AbstractPager {
     nextPage = new Anchor(messages.older());
     prevPage = new Anchor(messages.newer());
 
+    // a disabled link is only hidden by css, and AbstractPager pages without checking the bounds
     nextPage.addClickHandler(new ClickHandler() {
       public void onClick(ClickEvent event) {
-        nextPage();
+        if (hasNextPage()) {
+          nextPage();
+        }
       }
     });
     prevPage.addClickHandler(new ClickHandler() {
       public void onClick(ClickEvent event) {
-        previousPage();
+        if (hasPreviousPage()) {
+          previousPage();
+        }
       }
     });
 
@@ -94,6 +99,26 @@ public class ItemPager extends AbstractPager {
     }
     Range range = display.getVisibleRange();
     return range.getStart() + range.getLength() < display.getRowCount();
+  }
+
+  /**
+   * Keeps pages on the same boundaries as the server pages. AbstractPager pulls the last page
+   * back to a full page once the row count is exact, so it repeats items of the previous page.
+   */
+  @Override protected void setPageStart(int index) {
+    HasRows display = getDisplay();
+    if (display == null) {
+      return;
+    }
+    Range range = display.getVisibleRange();
+    int pageSize = range.getLength();
+    if (isRangeLimited() && display.isRowCountExact() && display.getRowCount() > 0) {
+      index = Math.min(index, (display.getRowCount() - 1) / pageSize * pageSize);
+    }
+    index = Math.max(0, index);
+    if (index != range.getStart()) {
+      display.setVisibleRange(index, pageSize);
+    }
   }
 
   @Override protected void onRangeOrRowCountChanged() {
