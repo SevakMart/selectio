@@ -89,9 +89,14 @@ public class ItemSelector extends Composite implements ClickHandler {
     @Override public void onSuccess(ItemPageProxy response) {
       int numSearch = response.getItems().size() == response.getLength() + 1
           ? Integer.MAX_VALUE : response.getStart() + response.getItems().size();
-      if (queryField.getText() != null && queryField.getText().equals(response.getQuery())) {
+      // a late answer for another page must not replace the page shown now
+      if (queryField.getText() != null && queryField.getText().equals(response.getQuery())
+          && response.getStart() == display.getVisibleRange().getStart()) {
         hasVisibleItems = !response.getItems().isEmpty();
-        dataProvider.updateRowCount(numSearch, numSearch == 0);
+        // one item more than the page is asked, so fewer items mean the last page:
+        // the count is exact, the pager stops at it and an empty page shows "no data"
+        // instead of endless "loading"
+        dataProvider.updateRowCount(numSearch, response.getItems().size() < response.getLength());
         dataProvider.updateRowData(response.getStart(), response.getItems());
         updateButtonsStyle();
       }
